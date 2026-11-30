@@ -90,13 +90,15 @@ upstream accessor to the same state needs the same seam.
 ### view-scope
 **Rule.** A base document resolves references through the current `CPDF_DocumentViewScope`: the
 effective view (the base as a layer sees it) or the frozen base. Read entry points open a scope.
+`EPDFPage_ApplyRedactions` holds the page's view while selecting marks and applying their regions.
 **Why.** One frozen base serves many layers, and a reference must resolve to the version this
 layer sees.
 **Where.** `cpdf_document_view_scope.{h,cpp}`, `CPDF_BaseDocument`, read entry points in
 `fpdfsdk/`. Every function in `epdf_annot.cpp` opens one before it walks the document's objects.
 **Guarded by.** `cpdf_base_document_unittest.cpp`, `cpdf_layer_document_unittest.cpp`,
 `EPDFAnnotEmbedderTest.ReadsResolveThroughTheLayer`,
-`EPDFPageLabelsEmbedderTest.WritesInALayerTransaction` (`FPDF_GetPageLabel`).
+`EPDFPageLabelsEmbedderTest.WritesInALayerTransaction` (`FPDF_GetPageLabel`),
+`EPDFRedactEmbedderTest.MovedMarkRedactsItsNewPositionInTheSavedLayer`.
 **When upstream touches this.** A new entry point that walks objects beyond its own page opens a
 scope, whether it reads or writes: `FPDFPage_Flatten()` writes one page but reads every page's
 `/Annots`. Without a scope, a base page with layer `/Annots` crashes the view detector.
@@ -130,10 +132,12 @@ saved.
 edits, and the copy happens outside any transaction. On a frozen base it writes shared state.
 **Where.** Const walks in the content parser, `cpdf_interactiveform.cpp`, `cpdf_nametree.cpp`
 (`CreateForReading`), `cpdf_linklist.cpp` and `cpdf_annotlist.cpp`; in-memory appearances in
-`cpdf_annot.cpp`. Writes that read first: the field pruning in `fpdf_flatten.cpp` compares fields
-read const and takes an array mutable only when an entry goes.
+`cpdf_annot.cpp`, and where one draws (`EPDFAnnot_GetDrawingRect` in `epdf_annot.cpp`). Writes
+that read first: the field pruning in `fpdf_flatten.cpp` compares fields read const and takes an
+array mutable only when an entry goes.
 **Guarded by.** `cpdf_read_only_graph_guard_unittest.cpp`,
 `EPDFAnnotEmbedderTest.DrawingARedactionMarkWithoutAppearanceWritesNone`,
+`EPDFAnnotEmbedderTest.AskingWhereAMarkDrawsLeavesALayerAlone`,
 `EPDFStampResizeEmbedderTest.ADrawingFromALayersPageLeavesTheLayerAlone`; layer mode's list of
 tests that write (`testing/embedpdf_layer_mode_writers.txt`): a test that only reads must leave
 nothing in a layer.
@@ -371,13 +375,26 @@ met only in buttons other apps made. Either way the icon fit (`/MK /IF`) is read
 upstream's `CPDF_IconFit` and the icon is placed by our own `IconPlacement`, by ISO 32000-2 Table
 250: upstream's own placement (`CPDF_IconFit::GetScale` and `GetImageOffset`, used by its form
 filler) puts an icon whose fit names no `/A` at the bottom left, where the table's default is the
-middle, and reads an icon narrower than one unit as one unit wide. A push button's appearance is
-a new stream on every redraw, as a check box's are: the stream it had may be another widget's or
-a picture the button showed, so it is never written into, and the icon its resources named goes
-with it. Before a form drawer replaces an appearance, a widget whose `/AP` is an indirect object
-gets a copy of its own (`OwnAppearanceDict`), and `epdf_annot.cpp` does the same for `/MK` and
-`/BS` before a setter writes one (`OwnMKForWriting` and `BorderStyleDictForWrite`, both through
-`OwnDictEntry`): another annotation may name the same dictionary. A colour is
+middle, and reads an icon narrower than one unit as one unit wide. A field's appearance is a new
+stream on every redraw, whatever kind the field is: the stream it had may be another widget's or
+a picture a push button showed, so it is never written into, and the icon its resources named
+goes with it. It also stays as it reads, so a capture taken before the redraw
+(`public/epdf_capture.h`) brings the widget back with the appearance it named: an import never
+replaces a stream the layer holds. What the old appearance said beyond its drawing is said of the
+new one (`NameNormalAppearance`). A new stream takes what the stream it replaces says of any drawing
+in it: its layer (`/OC`), its transparency group (`/Group`) and the default colour spaces in its
+resources. It takes nothing that is about the old drawing: the rest of that stream's dictionary and
+resources is left, so what it named is in no file saved in full afterwards. And a reference under
+`/R` or `/D` that named a replaced stream names the new one, whether that entry is one stream or a
+dictionary of states, and whatever `/N` is. A rollover or pressed appearance made apart stays.
+Before a form drawer replaces an appearance, a
+widget whose `/AP` is an indirect object gets a copy of its own (`OwnAppearanceDict`), and
+`epdf_annot.cpp` does the same for `/MK` and `/BS` before a setter writes one (`OwnMKForWriting`
+and `BorderStyleDictForWrite`, both through `OwnDictEntry`): another annotation may name the same
+dictionary. A `/DR` font that an appearance written into the file names, when the file holds it
+inline (a dictionary inside `/DR`), gets its object number in
+`CPDF_AnnotFontMap::PublishFontResources`. A failed appearance leaves it inline. On success the
+form and appearance share the font so Acrobat displays the field. A colour is
 set as a new array, never written into the one the entry named, which may be an object another
 `/MK` names too. An `/MK` setter that changes nothing writes nothing, and it changes nothing only
 when the entry is well formed and reads as the value (three numbers from 0 to 1, a string, an
@@ -391,7 +408,10 @@ upstream's commits to its generator. `epdf_widget_drawing_embeddertest.cpp` for 
 its `AButtonIsSharedAsTheFormFillerSharesIt` runs upstream's form filler on the same buttons and
 compares the two. `CPDFGenerateAPTest.BorderArrayDrawsAsBorderStyleForEveryKind` draws every kind
 that has a border from both keys; the border setters' tests are in `epdf_annot_embeddertest.cpp`
-(`ABorderCallThatChangesNothingWritesNothing`, `ASharedBorderStyleIsNotWrittenInto`).
+(`ABorderCallThatChangesNothingWritesNothing`, `ASharedBorderStyleIsNotWrittenInto`). An inline
+`/DR` font: `EPDFFormEmbedderTest.AFillMakesAnInlineFormFontAnObject` and
+`AnInlineFormFontBecomesAnObjectInATransaction`. The failure path is covered by
+`EPDFAnnotEmbedderTest.FailedFreeTextAppearanceKeepsFormFontInline`.
 **When upstream touches this.** A commit to `cpdf_generateap.*`: port it to ours or skip it, with
 the reason in the sync report. A new upstream caller of `CPDF_GenerateAP::`: route it to ours, or
 accept it in the report. A change to what `CPDF_IconFit`'s readers return (`GetScaleMethod`,
