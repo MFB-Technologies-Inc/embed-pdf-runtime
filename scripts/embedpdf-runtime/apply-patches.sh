@@ -112,6 +112,9 @@ case "$TARGET" in
     ;;
   ios-*)
     apply_patch_file "$SOURCE_DIR" "$PATCH_DIR/apple/pdfium.patch"
+    # The swift tool, which only iOS toolchains define, uses a pattern the
+    # pinned gn rejects.
+    apply_patch_file "$SOURCE_DIR/build" "$PATCH_DIR/apple/build.patch"
     ;;
   *)
     echo "unknown target: $TARGET" >&2

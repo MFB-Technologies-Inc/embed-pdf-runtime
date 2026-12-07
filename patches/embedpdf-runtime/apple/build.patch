@@ -1,0 +1,22 @@
+diff --git a/toolchain/apple/toolchain.gni b/toolchain/apple/toolchain.gni
+index c80a644..a8e0821 100644
+--- a/toolchain/apple/toolchain.gni
++++ b/toolchain/apple/toolchain.gni
+@@ -915,13 +915,16 @@ template("single_apple_toolchain") {
+                 "//build/toolchain/apple/swift_const_gather_protocols.json",
+                 root_build_dir)
+ 
++        # EmbedPDF: no {{framework_dirs}} below. The gn that PDFium's DEPS
++        # pins rejects that pattern on the swift tool, which only iOS
++        # toolchains define, and PDFium compiles no Swift.
+         _swiftc_args =
+             "--module-name {{module_name}} " +
+             "--header-path $_header_path --target-out-dir $_output_dir " +
+             "--const-gather-protocols-file $_const_gather_protocols_file " +
+             "--depfile-path $depfile --src-dir $_src_dir --gen-dir $_gen_dir " +
+             "--bridge-header {{bridge_header}} {{include_dirs}} " +
+-            "{{module_dirs}} {{framework_dirs}} {{swiftflags}} " +
++            "{{module_dirs}} {{swiftflags}} " +
+             "{{inputs}}$_extra_flags"
+ 
+         if (apple_tool_wrapper_script == "") {
