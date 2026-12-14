@@ -86,13 +86,20 @@ for (const file of fs.readdirSync(artifactDir).sort()) {
 
 // The XCFramework (package-xcframework.sh) has a key of its own: artifacts
 // keeps one key per target.
+// EmbedPDF(mobile-static): the fork's iOS archives are static and make no
+// XCFramework, and its release lists no iOS archive at all. A release without
+// an iOS archive has nothing to make one from, so it needs none; one with an
+// iOS archive still does.
 const xcframeworkFile = 'EmbedPDFRuntime.xcframework.zip';
-if (!fs.existsSync(path.join(artifactDir, xcframeworkFile))) {
+const hasIos = Object.keys(archiveOf).some((target) => target.startsWith('ios-'));
+let xcframework;
+if (fs.existsSync(path.join(artifactDir, xcframeworkFile))) {
+  checkCommit(xcframeworkFile);
+  xcframework = releaseFile(xcframeworkFile);
+} else if (hasIos) {
   console.error(`no ${xcframeworkFile} in ${artifactDir}: run package-xcframework.sh`);
   process.exit(1);
 }
-checkCommit(xcframeworkFile);
-const xcframework = releaseFile(xcframeworkFile);
 
 if (refused.length) {
   for (const line of refused) console.error(line);

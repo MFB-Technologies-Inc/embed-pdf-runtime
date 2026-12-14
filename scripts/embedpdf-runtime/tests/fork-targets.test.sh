@@ -188,6 +188,29 @@ for t in darwin-static-arm64 darwin-static-x64; do
   done
 done
 
+# release-libpdfium.yml's iOS, Android and Apple jobs can't take the fork's
+# static archives, so the workflow must not run outside embedpdf/runtime: every
+# job needs upstream-gate, which carries the guard.
+WORKFLOW="$HERE/../../../.github/workflows/release-libpdfium.yml"
+if python3 - "$WORKFLOW" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+gate = re.search(r"^  upstream-gate:\n(.*?)(?=^  \S)", text, re.S | re.M).group(1)
+assert "    if: github.repository == 'embedpdf/runtime'\n" in gate, "no guard on upstream-gate"
+jobs = re.findall(r"^  ([a-z-]+):\n", text, re.M)
+for job in jobs:
+    if job == "upstream-gate":
+        continue
+    body = re.search(rf"^  {job}:\n(.*?)(?=^  \S|\Z)", text, re.S | re.M).group(1)
+    needs = re.search(r"^    needs: (.*)$", body, re.M)
+    assert needs and "upstream-gate" in needs.group(1), f"{job} doesn't need upstream-gate"
+PY
+then
+  pass "release-libpdfium.yml runs only in embedpdf/runtime"
+else
+  fail "release-libpdfium.yml can run on the fork"
+fi
+
 # Exercise the real patch router and packager on independent scratch inputs.
 # The tiny patches stand in for dependency source, without a PDFium build.
 if python3 - "$HERE/.." <<'PY'

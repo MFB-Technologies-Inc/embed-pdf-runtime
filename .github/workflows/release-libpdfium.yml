@@ -30,6 +30,11 @@ jobs:
   # The release gates (docs/embedpdf/upstream-sync.md, "Release gates").
   upstream-gate:
     name: Upstream freshness and fork tags
+    # EmbedPDF(mobile-static): every job needs this one, so nothing runs on the
+    # fork. Its iOS and Android archives are static, which the ios-*,
+    # android-*, apple and run jobs here can't package or run; the fork
+    # releases through the viewer's release-runtime.yml instead.
+    if: github.repository == 'embedpdf/runtime'
     runs-on: ubuntu-24.04
     # The commit of this job's checkout. Every other job checks it out in
     # turn, not the ref, which a job that starts later or is re-run would find

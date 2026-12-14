@@ -721,6 +721,20 @@ level (`android-x64`); both rows must run it (`EMBEDPDF_MUST_RUN`).
 29340 (`{{framework_dirs}}` for the swift tool). Drop `use_blink=true` when libjpeg_turbo's assert
 goes. A new floor or iOS deployment default in `//build` changes nothing here: the floors are ours.
 
+### mobile-static
+**Rule.** The fork's iOS and Android libraries are static archives (`pdf_is_complete_lib=true`,
+`use_custom_libcxx=false`, `use_clang_modules=false`), not the shared libraries of rule
+mobile-targets: its Rust engine links PDFium into one binary. `package-target.sh` packages
+`obj/libembedpdf.a` for them and skips `check-exports.py` and `check-android-library.py`, which
+check shared libraries; `write-manifest.sh` asks for an XCFramework only when a release lists an iOS
+archive; `release-libpdfium.yml` runs only in embedpdf/runtime.
+**Where.** `scripts/embedpdf-runtime/target-args.sh`, `apply-patches.sh`, `package-target.sh`,
+`write-manifest.sh`, `.github/workflows/release-libpdfium.yml`.
+**Guarded by.** `tests/target-args.test.sh` (the static goldens), `tests/fork-targets.test.sh`,
+`tests/write-manifest.test.py`.
+**When upstream touches this.** A sync that changes upstream's mobile targets, packaging or
+release jobs conflicts here: keep the fork's archives static.
+
 ### release-contents
 **Rule.** A release holds, for each target, the one library as every package for that platform
 ships it, with its headers, licences and build arguments (`package-target.sh`'s archive), and a

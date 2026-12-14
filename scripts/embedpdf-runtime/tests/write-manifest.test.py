@@ -207,7 +207,39 @@ case('an XCFramework whose frameworks name two commits', mixed_xcframework,
      refused('no manifest written: 1 file(s) refused'))
 case('an archive that cannot be read', unreadable_archive, refused_by_path)
 
+# EmbedPDF(mobile-static): the fork's release (the viewer's release-runtime.yml)
+# lists these five archives and no XCFramework, which only an iOS archive needs.
+FORK_TARGETS = ['android-arm64', 'android-x64', 'linux-arm64', 'wasm32', 'wasm32-eh']
+
+
+def fork_release(files):
+  for target in FORK_TARGETS:
+    write_archive(files, target, HEAD)
+
+
+def manifest_without_xcframework(name, done, out, files):
+  if done.returncode != 0:
+    fail(f'{name}: exit {done.returncode}; {done.stderr!r}')
+    return
+  with open(out) as f:
+    manifest = json.load(f)
+  if sorted(manifest['artifacts']) != FORK_TARGETS:
+    fail(f'{name}: artifacts {sorted(manifest["artifacts"])}, want {FORK_TARGETS}')
+  if 'xcframework' in manifest:
+    fail(f'{name}: lists an XCFramework')
+
+
+def ios_without_xcframework(files):
+  for target in TARGETS:
+    write_archive(files, target, HEAD)
+
+
+case('the fork release without an XCFramework', fork_release, manifest_without_xcframework)
+case('an iOS archive without an XCFramework', ios_without_xcframework,
+     lambda name, done, out, files: refused(
+         f'no {XCFRAMEWORK} in {files}: run package-xcframework.sh')(name, done, out, files))
+
 if failures:
   print(f'{failures} failure(s)', file=sys.stderr)
   sys.exit(1)
-print('write-manifest.sh lists only files of its commit: 6 cases')
+print('write-manifest.sh lists only files of its commit: 8 cases')
