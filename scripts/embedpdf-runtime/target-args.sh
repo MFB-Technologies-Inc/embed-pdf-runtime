@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Copyright 2026 CloudPDF LTD
 # SPDX-License-Identifier: Apache-2.0
-#
-# Prints the args.gn body for one target and exits. No side effects: this is
-# the pure part of build-target.sh, split out so a target's gn arguments can
-# be asserted without running gn or ninja.
+
+# Prints the args.gn of a runtime target. build-target.sh writes it to the
+# target's out folder; tests/target-args.test.sh checks it without a build.
 
 set -euo pipefail
 
@@ -13,6 +12,12 @@ PDF_IS_COMPLETE_LIB=true
 # EmbedPDF: thread-confined runtime. Off by default; enabled below for every
 # non-wasm target. wasm isolates globals per-instance, so it stays off there.
 EMBEDPDF_TLS_GLOBALS=false
+
+# The oldest systems the app libraries are built for. Each is set here and
+# nowhere else.
+IOS_DEPLOYMENT_TARGET="17.0"
+ANDROID_API_LEVEL=29
+MAC_DEPLOYMENT_TARGET="13.0"
 
 if [[ -z "$TARGET" ]]; then
   echo "usage: $0 <target>" >&2
@@ -30,7 +35,7 @@ case "$TARGET" in
     # wasm32-eh builds with emsdk 4.0.0 instead (emsdk-version.sh), and keeps
     # pdf_use_libyuv=false too: its pixels, pad byte included, match wasm32's,
     # and its args stay identical to wasm32's, which
-    # tests/target-args.test.sh asserts. libyuv under emsdk 4.0.0 is untested.
+    # tests/fork-targets.test.sh asserts. libyuv under emsdk 4.0.0 is untested.
     EXTRA_ARGS=$'\nis_clang=false\nuse_custom_libcxx=false\npdf_use_libyuv=false'
     # build/ reads the macOS SDK whenever the host is a Mac (gn_logs.gni), but
     # PDFium's build_overrides/build.gni decides use_system_xcode only for mac
@@ -44,17 +49,18 @@ case "$TARGET" in
     GN_TARGET_CPU="${TARGET##*-}"
     # SwiftPM embeds a complete archive linked against the SDK's libc++.
     # Xcode's host linker handles SDK TAPI inputs the pinned lld cannot read.
+    # The fork's own floor, 14.0, not MAC_DEPLOYMENT_TARGET: the Swift package
+    # that links this archive declares macOS 14.
     EXTRA_ARGS=$'\nmac_deployment_target="14.0"\nuse_custom_libcxx=false\nuse_clang_modules=false\nuse_lld=false'
     ;;
-  darwin-arm64)
+  darwin-arm64 | darwin-x64)
+    # mac_deployment_target is also //build's default: stated here, the floor
+    # is ours, and the archive's args.gn names it for package-xcframework.sh
+    # and run-target.sh.
     GN_TARGET_OS="mac"
-    GN_TARGET_CPU="arm64"
+    GN_TARGET_CPU="${TARGET#darwin-}"
     PDF_IS_COMPLETE_LIB=false
-    ;;
-  darwin-x64)
-    GN_TARGET_OS="mac"
-    GN_TARGET_CPU="x64"
-    PDF_IS_COMPLETE_LIB=false
+    EXTRA_ARGS=$'\nmac_deployment_target="'"$MAC_DEPLOYMENT_TARGET"'"'
     ;;
   linux-x64)
     GN_TARGET_OS="linux"
@@ -90,13 +96,42 @@ case "$TARGET" in
     GN_TARGET_CPU="arm64"
     PDF_IS_COMPLETE_LIB=false
     ;;
-  android-arm64)
-    GN_TARGET_OS="android"
+  ios-arm64 | ios-sim-arm64)
+    # Static, unlike upstream's shared iOS library: the fork links PDFium into
+    # one Rust binary (EmbedPDFBindings.xcframework), so pdf_is_complete_lib
+    # keeps the default set above.
+    GN_TARGET_OS="ios"
     GN_TARGET_CPU="arm64"
-    # Static, unlike the other shared platforms: Chromium's Android config
-    # exports nothing from a shared library, so --gc-sections strips all of
-    # PDFium as unreferenced and the .so links empty. Falls back to the
-    # PDF_IS_COMPLETE_LIB=true default set above.
+    IOS_ENVIRONMENT="device"
+    if [[ "$TARGET" == ios-sim-* ]]; then
+      IOS_ENVIRONMENT="simulator"
+    fi
+    # use_blink=true: PDFium decodes JPEG with libjpeg_turbo, whose BUILD.gn
+    # asserts use_blink, and build/config/features.gni turns it off for iOS.
+    # The library is the same without it (docs/embedpdf/fork-ledger.md, rule
+    # mobile-targets). No signing: an app signs the library when it embeds it.
+    # use_custom_libcxx=false: a static target that pulls in Chromium's
+    # bundled libc++ ships an archive nobody can link, because that libc++ is
+    # a separate target under the std::__Cr namespace that complete_static_lib
+    # does not fully absorb. wasm32 and linuxmusl-x64 already set this for the
+    # same reason; darwin doesn't need it only because it's a shared library
+    # that resolves libc++ into itself at link time. The iOS SDK supplies
+    # libc++ here instead.
+    # use_clang_modules=false: Chromium's explicit libc++ header modules
+    # (std_core et al., build/config/c++/modules.gni) are always built from
+    # Chromium's vendored libc++ headers regardless of use_custom_libcxx. With
+    # the system libc++ selected above, that vendored copy and Apple's SDK
+    # copy disagree on macro definitions (_LIBCPP_ALIGNOF) and redeclare the
+    # same types (integral_constant), and module compilation fails outright.
+    # Confirmed by building obj/buildtools/third_party/libc++/std_core/module.pcm
+    # with and without this flag on 2026-09-04.
+    EXTRA_ARGS=$'\ntarget_environment="'"$IOS_ENVIRONMENT"$'"\nios_deployment_target="'"$IOS_DEPLOYMENT_TARGET"$'"\nios_enable_code_signing=false\nuse_blink=true\nuse_custom_libcxx=false\nuse_clang_modules=false'
+    ;;
+  android-arm64 | android-x64)
+    # Static, unlike upstream's shared Android library: the fork links PDFium
+    # into one Rust binary (the uniffi .so), so pdf_is_complete_lib keeps the
+    # default set above. android_ndk_api_level sets the compiler's
+    # --target=<abi><level>.
     # use_custom_libcxx=false: a static target that pulls in Chromium's
     # bundled libc++ ships an archive nobody can link, because that libc++ is
     # a separate target under the std::__Cr namespace that complete_static_lib
@@ -114,80 +149,9 @@ case "$TARGET" in
     #   __cstddef/byte.h:13:10: fatal error: '__fwd/byte.h' file not found
     # The NDK's libc++ turned out to hit this too, so being closer to upstream
     # LLVM than Apple's fork does not help.
-    EXTRA_ARGS=$'\nuse_custom_libcxx=false\nuse_clang_modules=false'
-    ;;
-  android-x64)
     GN_TARGET_OS="android"
-    GN_TARGET_CPU="x64"
-    # Static, unlike the other shared platforms: Chromium's Android config
-    # exports nothing from a shared library, so --gc-sections strips all of
-    # PDFium as unreferenced and the .so links empty. Falls back to the
-    # PDF_IS_COMPLETE_LIB=true default set above.
-    # use_custom_libcxx=false: a static target that pulls in Chromium's
-    # bundled libc++ ships an archive nobody can link, because that libc++ is
-    # a separate target under the std::__Cr namespace that complete_static_lib
-    # does not fully absorb. wasm32 and linuxmusl-x64 already set this for the
-    # same reason; darwin doesn't need it only because it's a shared library
-    # that resolves libc++ into itself at link time. The NDK supplies libc++
-    # here instead.
-    # use_clang_modules=false: see the matching note on android-arm64 above.
-    # Confirmed on Linux, not assumed: without it the std_core libc++ header
-    # module fails to build with "'__fwd/byte.h' file not found".
-    EXTRA_ARGS=$'\nuse_custom_libcxx=false\nuse_clang_modules=false'
-    ;;
-  ios-arm64)
-    GN_TARGET_OS="ios"
-    GN_TARGET_CPU="arm64"
-    # third_party/BUILD.gn depends on libjpeg_turbo unconditionally, and that
-    # target asserts use_blink, which build/config/features.gni:41 defaults to
-    # false only for iOS.
-    # ios_deployment_target: without this it inherits Chromium's default,
-    # which tracks Apple's newest release. Pinned to 17.0 because that's the
-    # floor rust-core-scaffold/packages/swift/EpdfOps/Package.swift declares
-    # for its own iOS platform requirement.
-    # use_custom_libcxx=false: a static target that pulls in Chromium's
-    # bundled libc++ ships an archive nobody can link, because that libc++ is
-    # a separate target under the std::__Cr namespace that complete_static_lib
-    # does not fully absorb. wasm32 and linuxmusl-x64 already set this for the
-    # same reason; darwin doesn't need it only because it's a shared library
-    # that resolves libc++ into itself at link time. The iOS SDK supplies
-    # libc++ here instead.
-    # use_clang_modules=false: Chromium's explicit libc++ header modules
-    # (std_core et al., build/config/c++/modules.gni) are always built from
-    # Chromium's vendored libc++ headers regardless of use_custom_libcxx. With
-    # the system libc++ selected above, that vendored copy and Apple's SDK
-    # copy disagree on macro definitions (_LIBCPP_ALIGNOF) and redeclare the
-    # same types (integral_constant), and module compilation fails outright.
-    # Confirmed by building obj/buildtools/third_party/libc++/std_core/module.pcm
-    # with and without this flag on 2026-09-04.
-    EXTRA_ARGS=$'\ntarget_environment="device"\nios_enable_code_signing=false\nuse_blink=true\nios_deployment_target="17.0"\nuse_custom_libcxx=false\nuse_clang_modules=false'
-    ;;
-  ios-sim-arm64)
-    GN_TARGET_OS="ios"
-    GN_TARGET_CPU="arm64"
-    # third_party/BUILD.gn depends on libjpeg_turbo unconditionally, and that
-    # target asserts use_blink, which build/config/features.gni:41 defaults to
-    # false only for iOS.
-    # ios_deployment_target: without this it inherits Chromium's default,
-    # which tracks Apple's newest release. Pinned to 17.0 because that's the
-    # floor rust-core-scaffold/packages/swift/EpdfOps/Package.swift declares
-    # for its own iOS platform requirement.
-    # use_custom_libcxx=false: a static target that pulls in Chromium's
-    # bundled libc++ ships an archive nobody can link, because that libc++ is
-    # a separate target under the std::__Cr namespace that complete_static_lib
-    # does not fully absorb. wasm32 and linuxmusl-x64 already set this for the
-    # same reason; darwin doesn't need it only because it's a shared library
-    # that resolves libc++ into itself at link time. The iOS SDK supplies
-    # libc++ here instead.
-    # use_clang_modules=false: Chromium's explicit libc++ header modules
-    # (std_core et al., build/config/c++/modules.gni) are always built from
-    # Chromium's vendored libc++ headers regardless of use_custom_libcxx. With
-    # the system libc++ selected above, that vendored copy and Apple's SDK
-    # copy disagree on macro definitions (_LIBCPP_ALIGNOF) and redeclare the
-    # same types (integral_constant), and module compilation fails outright.
-    # Confirmed by building obj/buildtools/third_party/libc++/std_core/module.pcm
-    # with and without this flag on 2026-09-04.
-    EXTRA_ARGS=$'\ntarget_environment="simulator"\nios_enable_code_signing=false\nuse_blink=true\nios_deployment_target="17.0"\nuse_custom_libcxx=false\nuse_clang_modules=false'
+    GN_TARGET_CPU="${TARGET#android-}"
+    EXTRA_ARGS=$'\nandroid_ndk_api_level='"$ANDROID_API_LEVEL"$'\nuse_custom_libcxx=false\nuse_clang_modules=false'
     ;;
   *)
     echo "unknown target: $TARGET" >&2

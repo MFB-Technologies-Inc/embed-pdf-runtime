@@ -26,7 +26,10 @@ case "$TARGET" in
     DLL_SOURCE="$OUT/embedpdf.dll"
     DLL_DEST="$STAGING/bin/embedpdf.dll"
     ;;
-  darwin-static-*)
+  # EmbedPDF(mobile-static): the fork links PDFium into one Rust binary on
+  # Apple and Android, so its macOS-static, iOS and Android libraries are the
+  # complete static archive, not upstream's shared libraries.
+  darwin-static-* | ios-* | android-*)
     LIB_SOURCE="$OUT/obj/libembedpdf.a"
     LIB_DEST="$STAGING/lib/libembedpdf.a"
     ;;
@@ -67,13 +70,17 @@ if [[ "$TARGET" == wasm32* ]]; then
   EMSDK_METADATA=$',\n  "emsdkVersion": "'"$(tr -d '[:space:]' < "$OUT/emsdk-version.txt")"'"'
 fi
 
+# Upstream checks the exports of its shared iOS and Android libraries here
+# (check-exports.py, check-android-library.py). The fork's mobile archives are
+# static and carry every symbol PDFium links, so neither check applies.
+
 rm -rf "$STAGING"
 mkdir -p "$STAGING/include" "$STAGING/lib" "$STAGING/LICENSES" "$OUTPUT_DIR"
 
 cp -R "$SOURCE_DIR/public/." "$STAGING/include/"
 cp "$LIB_SOURCE" "$LIB_DEST"
 case "$TARGET" in
-  darwin-static-*) ;;
+  darwin-static-* | ios-* | android-*) ;;
   darwin-*)
     install_name_tool -id "@rpath/libembedpdf.dylib" "$LIB_DEST"
     ;;

@@ -89,15 +89,15 @@ remove_copied_file "$PATCH_DIR/win/resources.rc" "$SOURCE_DIR/resources.rc"
 # this script is safe to run before any target build, regardless of which target
 # was built last.
 reverse_patch_file "$SOURCE_DIR/build" "$PATCH_DIR/mac/system-lto.patch"
-reverse_patch_file "$SOURCE_DIR/build" "$PATCH_DIR/apple/build.patch"
 reverse_patch_file "$SOURCE_DIR/third_party/skia" \
   "$PATCH_DIR/skia/geometry-only-stroke.patch"
 reverse_patch_file "$SOURCE_DIR/build" "$PATCH_DIR/win/build.patch"
+# Before mac/build.patch: it is made against build/ with that patch applied.
+reverse_patch_file "$SOURCE_DIR/build" "$PATCH_DIR/ios/build.patch"
 reverse_patch_file "$SOURCE_DIR/build" "$PATCH_DIR/mac/build.patch"
 reverse_patch_file "$SOURCE_DIR/build" "$PATCH_DIR/wasm/build.patch"
 reverse_patch_file "$SOURCE_DIR/build" "$PATCH_DIR/musl/build.patch"
 reverse_patch_file "$SOURCE_DIR" "$PATCH_DIR/musl/pdfium.patch"
-reverse_patch_file "$SOURCE_DIR" "$PATCH_DIR/apple/pdfium.patch"
 reverse_patch_file "$SOURCE_DIR" "$PATCH_DIR/shared-library.patch"
 
 # GNU patch can leave backup files after failed or manual patch attempts.

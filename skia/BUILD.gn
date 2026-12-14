@@ -83,6 +83,7 @@ if (pdf_enable_rust_bmp || pdf_enable_rust_png) {
     configs -= [ "//build/config/compiler:chromium_code" ]
     configs += [
       ":skia_config",
+      ":skia_library_config",
       "//build/config/compiler:no_chromium_code",
     ]
 
@@ -303,6 +304,10 @@ config("skia_library_config") {
 # files, while the explicitly listed core files are its path/stroke dependency
 # closure. Keep this list narrow so adding an unrelated file to Skia core cannot
 # silently pull rendering or font dependencies into the runtime.
+#
+# No SkOpts.cpp and no :skia_opts: nothing here calls SkOpts, and on x64
+# :skia_opts links SkOpts_ml3.cpp, which pulls in SkOpts.cpp and, since the
+# Dec 2026 Skia roll, its Init() calls into blitters this library leaves out.
 static_library("redaction_pathops") {
   visibility = [ "//core/fpdfapi/edit:*" ]
   check_includes = false
@@ -336,7 +341,6 @@ static_library("redaction_pathops") {
     "//third_party/skia/src/core/SkMalloc.cpp",
     "//third_party/skia/src/core/SkMatrix.cpp",
     "//third_party/skia/src/core/SkMatrixInvert.cpp",
-    "//third_party/skia/src/core/SkOpts.cpp",
     "//third_party/skia/src/core/SkPath.cpp",
     "//third_party/skia/src/core/SkPathBuilder.cpp",
     "//third_party/skia/src/core/SkPathData.cpp",
@@ -391,8 +395,6 @@ static_library("redaction_pathops") {
     "//build/config/compiler:no_chromium_code",
   ]
   public_configs = [ ":skia_config" ]
-
-  deps = [ ":skia_opts" ]
 }
 
 component("skia") {
@@ -560,17 +562,9 @@ component("skia") {
   if (is_android) {
     deps += [ "//third_party/cpu_features:ndk_compat" ]
 
-    # //third_party/expat is not in standalone PDFium's DEPS, so it exists
-    # only in a Chromium checkout. Upstream acknowledges this in the
-    # gn_check group in //BUILD.gn, which skips //skia on Android for the
-    # same reason (crbug.com/pdfium/1832).
-    #
-    # Every embedpdf-runtime target sets pdf_use_skia=false, so this
-    # component is never built here; the redaction work uses
-    # :redaction_pathops, a static_library over specific Skia sources that
-    # does not depend on this target. Gating the dep keeps an Android build
-    # from failing to load a BUILD.gn it will never need, while leaving a
-    # real pdf_use_skia=true build exactly as it was.
+    # EmbedPDF(standalone-gn): a standalone checkout has no expat
+    # (crbug.com/pdfium/1832), and every build loads this file for
+    # :redaction_pathops. Only a Skia build asks for it.
     if (pdf_use_skia) {
       deps += [ "//third_party/expat" ]
     }
@@ -706,10 +700,12 @@ skia_source_set("skia_opts") {
     # assert(false, "Unsupported target CPU " + current_cpu)
   }
 
-  visibility = [
-    ":redaction_pathops",
-    ":skia",
-  ]
+  # EmbedPDF(standalone-gn): upstream's Android release block here took
+  # default_optimization out of `configs`, which a template's invocation does
+  # not have ("Undefined identifier" in gn gen). The skia_source_set template
+  # already swaps it for optimize_max in every release build.
+
+  visibility = [ ":skia" ]
 }
 
 if (current_cpu == "x64") {

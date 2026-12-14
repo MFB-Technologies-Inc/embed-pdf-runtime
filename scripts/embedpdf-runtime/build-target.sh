@@ -12,18 +12,19 @@ if [[ -z "$TARGET" ]]; then
   exit 1
 fi
 
+# The target's gn arguments (target-args.sh); its operating system and CPU
+# choose the dependencies and the Linux sysroot.
 if ! GN_ARGS="$("$SOURCE_DIR/scripts/embedpdf-runtime/target-args.sh" "$TARGET")"; then
   exit 1
 fi
+GN_TARGET_OS="$(sed -n 's/^target_os="\(.*\)"$/\1/p' <<<"$GN_ARGS")"
+GN_TARGET_CPU="$(sed -n 's/^target_cpu="\(.*\)"$/\1/p' <<<"$GN_ARGS")"
 
 # Refuse a wasm build on the wrong emsdk before anything is synced, patched or
 # generated. A non-wasm target passes.
 EMSDK_VERSION_SH="$SOURCE_DIR/scripts/embedpdf-runtime/emsdk-version.sh"
 "$EMSDK_VERSION_SH" --check "$TARGET"
 EMSDK_VERSION="$("$EMSDK_VERSION_SH" "$TARGET")"
-
-GN_TARGET_OS="$(sed -n 's/^target_os="\(.*\)"$/\1/p' <<<"$GN_ARGS")"
-GN_TARGET_CPU="$(sed -n 's/^target_cpu="\(.*\)"$/\1/p' <<<"$GN_ARGS")"
 
 PDF_RUNTIME_TARGET_OS_LIST="${PDF_RUNTIME_TARGET_OS_LIST:-$GN_TARGET_OS}" \
   "$SOURCE_DIR/scripts/embedpdf-runtime/ensure-deps.sh"
@@ -35,6 +36,20 @@ if [[ "$TARGET" == linux-* ]]; then
     cd "$SOURCE_DIR"
     build/install-build-deps.sh --no-prompt
     build/linux/sysroot_scripts/install-sysroot.py "--arch=$GN_TARGET_CPU"
+  )
+fi
+
+# Android builds host tools too (nasm, for android-x64). On a Linux host they
+# build with //build's Linux sysroot for the host's CPU, which gn requires.
+if [[ "$TARGET" == android-* && "$(uname -s)" == Linux ]]; then
+  case "$(uname -m)" in
+    x86_64) HOST_CPU=x64 ;;
+    aarch64) HOST_CPU=arm64 ;;
+    *) HOST_CPU="$(uname -m)" ;;
+  esac
+  (
+    cd "$SOURCE_DIR"
+    build/linux/sysroot_scripts/install-sysroot.py "--arch=$HOST_CPU"
   )
 fi
 

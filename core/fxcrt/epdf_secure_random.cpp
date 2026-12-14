@@ -59,6 +59,8 @@ bool FillChunk(pdfium::span<uint8_t> chunk) {
                                           static_cast<ULONG>(chunk.size()),
                                           BCRYPT_USE_SYSTEM_PREFERRED_RNG));
 #elif BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_ANDROID)
+  // Android too: bionic has arc4random_buf() at every API level, getrandom()
+  // only from API 28.
   arc4random_buf(chunk.data(), chunk.size());
   return true;
 #elif BUILDFLAG(IS_ASMJS)

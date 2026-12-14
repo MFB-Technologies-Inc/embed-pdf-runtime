@@ -97,6 +97,18 @@ case "$TARGET" in
     apply_patch_file "$SOURCE_DIR" "$PATCH_DIR/shared-library.patch"
     apply_patch_file "$SOURCE_DIR/build" "$PATCH_DIR/mac/build.patch"
     ;;
+  ios-*)
+    # Static (the fork links PDFium into one Rust binary): no
+    # shared-library.patch, and no mac/build.patch, whose header padding and
+    # libc++abi visibility serve a shared library only. ios/build.patch is made
+    # against build/ with mac/build.patch applied; alone it applies at an
+    # offset. It takes {{framework_dirs}} out of the swift tool, which the
+    # pinned gn rejects.
+    apply_patch_file "$SOURCE_DIR/build" "$PATCH_DIR/ios/build.patch"
+    ;;
+  android-*)
+    # Static, like iOS: no shared-library.patch.
+    ;;
   win32-*)
     apply_patch_file "$SOURCE_DIR" "$PATCH_DIR/shared-library.patch"
     apply_patch_file "$SOURCE_DIR/build" "$PATCH_DIR/win/build.patch"
@@ -104,17 +116,6 @@ case "$TARGET" in
     ;;
   linux-*)
     apply_patch_file "$SOURCE_DIR" "$PATCH_DIR/shared-library.patch"
-    ;;
-  android-*)
-    # Static, like iOS: no shared-library.patch here. Kept as its own case
-    # (rather than falling to the `*)` branch) because that branch rejects
-    # unrecognized targets outright.
-    ;;
-  ios-*)
-    apply_patch_file "$SOURCE_DIR" "$PATCH_DIR/apple/pdfium.patch"
-    # The swift tool, which only iOS toolchains define, uses a pattern the
-    # pinned gn rejects.
-    apply_patch_file "$SOURCE_DIR/build" "$PATCH_DIR/apple/build.patch"
     ;;
   *)
     echo "unknown target: $TARGET" >&2
