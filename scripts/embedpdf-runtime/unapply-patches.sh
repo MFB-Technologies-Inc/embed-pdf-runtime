@@ -46,9 +46,9 @@ remove_copied_file() {
   rmdir "$(dirname "$dst")" 2>/dev/null || true
 }
 
-# build/config/wasm/BUILD.gn is copied from one of two sources depending on the
-# wasm target that was last built. Accept either, and keep refusing to delete a
-# destination that matches neither, which is how a local edit is protected.
+# build/config/wasm/BUILD.gn is a copy of wasm/config.gn (wasm32) or
+# wasm/config-eh.gn (wasm32-eh), whichever target was built last. Either is
+# removed; a file that matches neither has local changes and is kept.
 remove_copied_wasm_config() {
   local dst="$SOURCE_DIR/build/config/wasm/BUILD.gn"
   local src
@@ -59,9 +59,7 @@ remove_copied_wasm_config() {
 
   for src in "$PATCH_DIR/wasm/config.gn" "$PATCH_DIR/wasm/config-eh.gn"; do
     if [[ -f "$src" ]] && cmp -s "$src" "$dst"; then
-      echo "Removing copied patch output $dst"
-      rm "$dst"
-      rmdir "$(dirname "$dst")" 2>/dev/null || true
+      remove_copied_file "$src" "$dst"
       return
     fi
   done

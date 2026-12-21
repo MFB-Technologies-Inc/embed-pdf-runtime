@@ -20,11 +20,9 @@ fi
 GN_TARGET_OS="$(sed -n 's/^target_os="\(.*\)"$/\1/p' <<<"$GN_ARGS")"
 GN_TARGET_CPU="$(sed -n 's/^target_cpu="\(.*\)"$/\1/p' <<<"$GN_ARGS")"
 
-# Refuse a wasm build on the wrong emsdk before anything is synced, patched or
-# generated. A non-wasm target passes.
-EMSDK_VERSION_SH="$SOURCE_DIR/scripts/embedpdf-runtime/emsdk-version.sh"
-"$EMSDK_VERSION_SH" --check "$TARGET"
-EMSDK_VERSION="$("$EMSDK_VERSION_SH" "$TARGET")"
+# A wasm target builds with its own emsdk (emsdk-version.sh): stop before the
+# sync if another one is active.
+"$SOURCE_DIR/scripts/embedpdf-runtime/emsdk-version.sh" --check "$TARGET"
 
 PDF_RUNTIME_TARGET_OS_LIST="${PDF_RUNTIME_TARGET_OS_LIST:-$GN_TARGET_OS}" \
   "$SOURCE_DIR/scripts/embedpdf-runtime/ensure-deps.sh"
@@ -57,12 +55,6 @@ OUT="$SOURCE_DIR/out/embedpdf-runtime/$TARGET"
 mkdir -p "$OUT"
 
 printf '%s\n' "$GN_ARGS" > "$OUT/args.gn"
-# package-target.sh records this as the archive's emsdkVersion.
-if [[ -n "$EMSDK_VERSION" ]]; then
-  echo "$EMSDK_VERSION" > "$OUT/emsdk-version.txt"
-else
-  rm -f "$OUT/emsdk-version.txt"
-fi
 
 (
   cd "$SOURCE_DIR"

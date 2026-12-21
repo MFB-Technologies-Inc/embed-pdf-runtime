@@ -74,6 +74,21 @@ for v in $(grep -oE 'GN_TARGET_[A-Z]+' "$BUILD_TARGET_SH" | sort -u); do
   fi
 done
 
+# build-target.sh must run the emsdk check before it syncs, patches or runs gn,
+# or a wrong emsdk is found only when the compiler fails (or doesn't).
+# Upstream's tests/emsdk-version.test.sh does not assert the order.
+check_line="$(grep -n 'emsdk-version.sh' "$BUILD_TARGET_SH" | head -1 | cut -d: -f1)"
+order_ok=true
+for step in ensure-deps.sh apply-patches.sh 'gn gen'; do
+  step_line="$(grep -n "$step" "$BUILD_TARGET_SH" | head -1 | cut -d: -f1)"
+  if ! [[ -n "$check_line" && -n "$step_line" ]] || (( check_line >= step_line )); then
+    order_ok=false
+    echo "emsdk check is not before $step" >&2
+  fi
+done
+$order_ok && pass "build-target.sh checks emsdk before ensure-deps.sh, apply-patches.sh and gn gen" \
+  || fail "build-target.sh must check emsdk before ensure-deps.sh, apply-patches.sh and gn gen"
+
 # wasm32-eh is wasm32 plus nothing in gn: the exception flags live in the
 # emscripten toolchain config, not in args.gn. The two targets must therefore
 # produce identical arguments, which also proves wasm32 was not disturbed.

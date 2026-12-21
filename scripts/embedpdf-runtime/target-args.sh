@@ -26,6 +26,9 @@ fi
 
 case "$TARGET" in
   wasm32 | wasm32-eh)
+    # wasm32-eh's exception handling is in its emscripten config
+    # (patches/embedpdf-runtime/wasm/config-eh.gn, rule wasm-exceptions), not
+    # in its gn args: they are wasm32's.
     GN_TARGET_OS="emscripten"
     GN_TARGET_CPU="wasm"
     # No libyuv: emsdk 3.1.72's clang crashes on its WASM SIMD rows

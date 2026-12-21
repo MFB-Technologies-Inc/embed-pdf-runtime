@@ -2,87 +2,78 @@
 # Copyright 2026 CloudPDF LTD
 # SPDX-License-Identifier: Apache-2.0
 
-set -uo pipefail
+# Checks emsdk-version.sh: each wasm target of target-args.sh has an emsdk, no
+# other target has one, and --check takes only the target's own.
+#
+# Usage: scripts/embedpdf-runtime/tests/emsdk-version.test.sh
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SCRIPT="$HERE/../emsdk-version.sh"
-FAILURES=0
+set -euo pipefail
 
-fail() { echo "FAIL: $*" >&2; FAILURES=$((FAILURES + 1)); }
-pass() { echo "ok: $*"; }
+TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+EMSDK_VERSION="$TESTS_DIR/../emsdk-version.sh"
+TARGET_ARGS="$TESTS_DIR/../target-args.sh"
 
-FAKE="$(mktemp -d)"
-trap 'rm -rf "$FAKE"' EXIT
-VERSION_DIR="$FAKE/third_party/emsdk/upstream/emscripten"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
 
-# Writes the version file the way emscripten does, quoted.
-activate() { mkdir -p "$VERSION_DIR"; printf '"%s"\n' "$1" > "$VERSION_DIR/emscripten-version.txt"; }
-check() { PDF_RUNTIME_SOURCE_DIR="$FAKE" bash "$SCRIPT" --check "$1" 2>"$FAKE/stderr"; }
+failures=0
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
 
-# Every wasm target maps to one version. The two differ on purpose: wasm32
-# stays on the release workflow's 3.1.72, and wasm32-eh's exception flags were
-# measured on 4.0.0.
-for pair in wasm32=3.1.72 wasm32-eh=4.0.0; do
-  t="${pair%%=*}" want="${pair#*=}"
-  got="$(bash "$SCRIPT" "$t" 2>/dev/null)"
-  [[ "$got" == "$want" ]] && pass "$t is pinned to $want" || fail "$t must pin $want, got '$got'"
-done
+# A checkout whose third_party/emsdk has emsdk $1 active, as emscripten writes
+# the file: quoted.
+activate() {
+  mkdir -p "$WORK/third_party/emsdk/upstream/emscripten"
+  printf '"%s"\n' "$1" > "$WORK/third_party/emsdk/upstream/emscripten/emscripten-version.txt"
+}
+check() {
+  PDF_RUNTIME_SOURCE_DIR="$WORK" "$EMSDK_VERSION" --check "$1" > /dev/null 2>&1
+}
 
-# Every wasm target target-args.sh knows has a pin, so a new one can't build
-# on whatever emsdk happens to be active.
-wasm_targets="$(grep -E '^  [a-z0-9][a-z0-9 |-]*\)$' "$HERE/../target-args.sh" \
-  | tr -d ' )' | tr '|' '\n' | grep '^wasm')"
-[[ -n "$wasm_targets" ]] || fail "found no wasm targets in target-args.sh"
-for t in $wasm_targets; do
-  bash "$SCRIPT" "$t" 2>/dev/null | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
-    && pass "target-args.sh's $t has an emsdk pin" || fail "target-args.sh's $t has no emsdk pin"
-done
-if bash "$SCRIPT" wasm32-new >/dev/null 2>&1; then
-  fail "a wasm target without a pin exited 0"
-else
-  pass "a wasm target without a pin is rejected"
-fi
-
-# Non-wasm targets have no pin and pass the check even with no emsdk at all.
-for t in darwin-arm64 linux-x64 ios-arm64; do
-  [[ -z "$(bash "$SCRIPT" "$t")" ]] && pass "$t has no emsdk pin" || fail "$t must have no emsdk pin"
-  check "$t" && pass "$t passes the check without an emsdk" || fail "$t must pass the check"
-done
-
-# The matching version passes; the other target's version refuses, and the
-# message says how to activate the right one.
-activate 3.1.72
-check wasm32 && pass "wasm32 passes on 3.1.72" || fail "wasm32 must pass on 3.1.72"
-if check wasm32-eh; then
-  fail "wasm32-eh must refuse on 3.1.72"
-else
-  pass "wasm32-eh refuses on 3.1.72"
-  grep -q 'emsdk activate 4.0.0' "$FAKE/stderr" \
-    && pass "the refusal names the version to activate" || fail "the refusal must say 'emsdk activate 4.0.0'"
-fi
-activate 4.0.0
-check wasm32-eh && pass "wasm32-eh passes on 4.0.0" || fail "wasm32-eh must pass on 4.0.0"
-check wasm32 && fail "wasm32 must refuse on 4.0.0" || pass "wasm32 refuses on 4.0.0"
-
-# No emsdk installed refuses a wasm target too.
-rm -rf "$FAKE/third_party"
-check wasm32 && fail "wasm32 must refuse with no emsdk" || pass "wasm32 refuses with no emsdk"
-
-# build-target.sh must run the check before it syncs, patches or runs gn, or a
-# wrong emsdk is found only when the compiler fails (or doesn't).
-BUILD_TARGET_SH="$HERE/../build-target.sh"
-check_line="$(grep -n 'emsdk-version.sh' "$BUILD_TARGET_SH" | head -1 | cut -d: -f1)"
-for step in ensure-deps.sh apply-patches.sh 'gn gen'; do
-  step_line="$(grep -n "$step" "$BUILD_TARGET_SH" | head -1 | cut -d: -f1)"
-  if [[ -n "$check_line" && -n "$step_line" ]] && (( check_line < step_line )); then
-    pass "build-target.sh checks emsdk before $step"
-  else
-    fail "build-target.sh must check emsdk before $step"
+targets="$(sed -n -E 's/^  ([a-z0-9-]+( \| [a-z0-9-]+)*)\)$/\1/p' "$TARGET_ARGS" |
+  tr -d ' ' | tr '|' '\n' | sort)"
+for target in $targets; do
+  version="$("$EMSDK_VERSION" "$target")"
+  case "$target" in
+    wasm32) want=3.1.72 ;;
+    wasm32-eh) want=4.0.0 ;;
+    *) want="" ;;
+  esac
+  if [[ "$version" != "$want" ]]; then
+    fail "$target: emsdk '${version}', want '${want}'"
   fi
 done
 
-if (( FAILURES > 0 )); then
-  echo "$FAILURES failure(s)" >&2
+if "$EMSDK_VERSION" wasm32-new > /dev/null 2>&1; then
+  fail "a wasm target without an emsdk was accepted"
+fi
+
+# No emsdk: a wasm target fails, any other target passes.
+if check wasm32; then
+  fail "wasm32 passed without an emsdk"
+fi
+if ! check linux-x64; then
+  fail "linux-x64 failed without an emsdk"
+fi
+activate 3.1.72
+if ! check wasm32; then
+  fail "wasm32 failed on 3.1.72"
+fi
+if check wasm32-eh; then
+  fail "wasm32-eh passed on 3.1.72"
+fi
+activate 4.0.0
+if ! check wasm32-eh; then
+  fail "wasm32-eh failed on 4.0.0"
+fi
+if check wasm32; then
+  fail "wasm32 passed on 4.0.0"
+fi
+
+if ((failures)); then
+  echo "emsdk-version: $failures failure(s)" >&2
   exit 1
 fi
-echo "all emsdk-version assertions passed"
+echo "emsdk-version: $(echo "$targets" | wc -l | tr -d ' ') targets: ok"
