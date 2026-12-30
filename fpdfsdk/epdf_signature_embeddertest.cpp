@@ -17,6 +17,8 @@
 #include "core/fpdfapi/parser/cpdf_dictionary.h"
 #include "core/fpdfapi/parser/cpdf_document.h"
 #include "core/fpdfapi/parser/cpdf_number.h"
+#include "core/fpdfapi/parser/cpdf_stream.h"
+#include "core/fpdfapi/parser/cpdf_stream_acc.h"
 #include "core/fpdfapi/parser/cpdf_string.h"
 #include "core/fxcrt/data_vector.h"
 #include "fpdfsdk/cpdfsdk_helpers.h"
@@ -880,6 +882,49 @@ TEST_F(EPDFSignatureEmbedderTest, SignRoundTrip) {
   EPDFObjectDiff_Close(diff);
 }
 
+// A field this engine made, signed without a picture, keeps the box it was
+// drawn with, and the signed revision seals that box. Acrobat reads the
+// /Resources of a signed field's appearance and fails the whole check
+// ("Expected a dict object") when there is none, so the box holds one.
+TEST_F(EPDFSignatureEmbedderTest, ABoxSignedWithoutAPictureHoldsResources) {
+  ASSERT_TRUE(OpenDocument("text_form.pdf"));
+  ScopedFPDFPage page(FPDF_LoadPage(document(), 0));
+  ASSERT_TRUE(page);
+  const uint32_t field = CreateSignatureField(document(), page.get(), L"sig1");
+  ASSERT_NE(0u, field);
+  page.reset();
+
+  EPDF_SIG_PREPARE opts = {};
+  opts.subfilter = EPDF_SIG_SUBFILTER_ETSI_CADES_DETACHED;
+  opts.digest = EPDF_DIGEST_SHA256;
+  opts.contents_size = 2048;
+  opts.signing_time = "D:20261207120000Z";
+  Sealed sealed;
+  ASSERT_TRUE(SignField(document(), field, opts, &sealed));
+
+  embedpdf_test::ScopedTestDocument signed_doc(
+      embedpdf_test::LoadMemDocumentForTest(sealed.bytes.data(),
+                                            sealed.bytes.size(), nullptr));
+  ASSERT_TRUE(signed_doc);
+  EPDF_SIGNATURE_MODEL model = EPDFSig_LoadModel(signed_doc.get());
+  ASSERT_TRUE(model);
+  ASSERT_EQ(1, EPDFSig_Count(model));
+  ASSERT_TRUE(EPDFSig_IsSigned(model, 0));
+  const uint32_t widget = EPDFSig_GetWidgetObjNum(model, 0);
+  EPDFSig_CloseModel(model);
+  ASSERT_NE(0u, widget);
+
+  RetainPtr<const CPDF_Dictionary> dict =
+      ToDictionary(CPDFDocumentFromFPDFDocument(signed_doc.get())
+                       ->GetOrParseIndirectObject(widget));
+  ASSERT_TRUE(dict);
+  RetainPtr<const CPDF_Dictionary> ap = dict->GetDictFor("AP");
+  ASSERT_TRUE(ap);
+  RetainPtr<const CPDF_Stream> box = ap->GetStreamFor("N");
+  ASSERT_TRUE(box);
+  EXPECT_TRUE(box->GetDict()->GetDictFor("Resources"));
+}
+
 TEST_F(EPDFSignatureEmbedderTest, CertifyThenRefuseSecondCertification) {
   ASSERT_TRUE(OpenDocument("text_form.pdf"));
   ScopedFPDFPage page(FPDF_LoadPage(document(), 0));
@@ -919,6 +964,105 @@ TEST_F(EPDFSignatureEmbedderTest, CertifyThenRefuseSecondCertification) {
   EXPECT_EQ(0u, EPDFSig_Prepare(signed_doc.get(), second, &again));
   again.docmdp_permission = 0;
   EXPECT_NE(0u, EPDFSig_Prepare(signed_doc.get(), second, &again));
+}
+
+// After a certification that allows signing, a seal and a document timestamp
+// each go in a field that is one object with its widget. A reader that looks
+// for the signature on the annotation in the page's /Annots finds it there, and
+// each revision adds that one annotation.
+TEST_F(EPDFSignatureEmbedderTest, ASealAndATimestampAreOneObjectEach) {
+  ASSERT_TRUE(OpenDocument("text_form.pdf"));
+  ScopedFPDFPage page(FPDF_LoadPage(document(), 0));
+  ASSERT_TRUE(page);
+  const uint32_t first = CreateSignatureField(document(), page.get(), L"cert");
+  ASSERT_NE(0u, first);
+  page.reset();
+
+  EPDF_SIG_PREPARE opts = {};
+  opts.subfilter = EPDF_SIG_SUBFILTER_ETSI_CADES_DETACHED;
+  opts.digest = EPDF_DIGEST_SHA256;
+  opts.contents_size = 2048;
+  opts.docmdp_permission = 2;
+  Sealed sealed;
+  ASSERT_TRUE(SignField(document(), first, opts, &sealed));
+
+  struct Case {
+    const wchar_t* name;
+    int subfilter;
+    int kind;
+  };
+  static constexpr Case kCases[] = {
+      {L"Seal", EPDF_SIG_SUBFILTER_ETSI_CADES_DETACHED,
+       EPDF_SIG_KIND_SIGNATURE},
+      {L"Stamp", EPDF_SIG_SUBFILTER_ETSI_RFC3161, EPDF_SIG_KIND_DOC_TIMESTAMP},
+  };
+  int revisions = 2;
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(testing::Message() << "subfilter " << c.subfilter);
+    const std::vector<unsigned char> before = sealed.bytes;
+    embedpdf_test::ScopedTestDocument doc(embedpdf_test::LoadMemDocumentForTest(
+        before.data(), before.size(), nullptr));
+    ASSERT_TRUE(doc);
+    uint32_t field = 0;
+    {
+      ScopedFPDFAnnotation widget(
+          EPDFPage_CreateAnnotRaw(doc.get(), 0, FPDF_ANNOT_WIDGET, 0));
+      ASSERT_TRUE(widget);
+      const FS_RECTF nowhere = {0, 0, 0, 0};
+      ASSERT_TRUE(FPDFAnnot_SetRect(widget.get(), &nowhere));
+      field = EPDFAnnot_GetObjectNumber(widget.get());
+    }
+    ASSERT_TRUE(EPDFForm_CreateMergedField(
+        doc.get(), EPDF_FORMFIELD_FAMILY_SIGNATURE,
+        GetFPDFWideString(c.name).get(), field, nullptr));
+    opts.docmdp_permission = 0;
+    opts.subfilter = c.subfilter;
+    ASSERT_TRUE(SignField(doc.get(), field, opts, &sealed));
+
+    embedpdf_test::ScopedTestDocument signed_doc(
+        embedpdf_test::LoadMemDocumentForTest(sealed.bytes.data(),
+                                              sealed.bytes.size(), nullptr));
+    ASSERT_TRUE(signed_doc);
+    EXPECT_EQ(++revisions, EPDFDoc_GetRevisionCount(signed_doc.get()));
+    EPDF_SIGNATURE_MODEL model = EPDFSig_LoadModel(signed_doc.get());
+    ASSERT_TRUE(model);
+    const int index = EPDFSig_GetIndexByFieldObjNum(model, field);
+    ASSERT_NE(-1, index);
+    EXPECT_TRUE(EPDFSig_IsSigned(model, index));
+    EXPECT_EQ(c.kind, EPDFSig_GetKind(model, index));
+    EXPECT_EQ(EPDF_SIG_COVERAGE_WHOLE_REVISION,
+              EPDFSig_GetCoverage(model, index));
+    EXPECT_EQ(field, EPDFSig_GetWidgetObjNum(model, index));
+    EXPECT_NE(0u, EPDFSig_GetWidgetPageObjNum(model, index));
+    EPDFSig_CloseModel(model);
+
+    // The object in /Annots holds the signature itself, and no object of the
+    // revision is a widget beside it.
+    unsigned long long end = 0;
+    ASSERT_TRUE(
+        EPDFDoc_GetRevision(signed_doc.get(), revisions - 2, &end, nullptr));
+    ScopedFPDFDocument earlier(EPDFDoc_OpenRevision(signed_doc.get(), end));
+    ASSERT_TRUE(earlier);
+    EPDF_OBJECT_DIFF diff =
+        EPDFDoc_CompareRevisions(earlier.get(), signed_doc.get());
+    ASSERT_TRUE(diff);
+    const std::vector<DiffRow> rows = ReadDiffRows(diff);
+    int widgets = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const std::string value =
+          ReadDiffValue(diff, static_cast<int>(i), EPDF_DIFF_NEW);
+      if (value.find("/Subtype /Widget") == std::string::npos) {
+        continue;
+      }
+      ++widgets;
+      EXPECT_EQ(EPDF_DIFF_ADDED, rows[i].change);
+      EXPECT_EQ(static_cast<int>(i), FindRow(rows, field));
+      EXPECT_NE(std::string::npos, value.find("/V "));
+      EXPECT_EQ(std::string::npos, value.find("/Kids"));
+    }
+    EXPECT_EQ(1, widgets);
+    EPDFObjectDiff_Close(diff);
+  }
 }
 
 // A signed revision holds a picture twice: as the signer's mark and as an
@@ -3604,4 +3748,130 @@ TEST_F(EPDFSignatureEmbedderTest, CommentStartingLikeBareEofStaysAComment) {
   embedpdf_test::ScopedTestDocument odd_doc = OpenRaw(odd);
   ASSERT_TRUE(odd_doc);
   EXPECT_EQ(-1, EPDFDoc_GetRevisionCount(odd_doc.get()));
+}
+
+namespace {
+
+// A stream object body holding |data|.
+std::string FormStream(const std::string& data) {
+  return "<</Type/XObject /Subtype/Form /BBox[0 0 80 30] /Length " +
+         std::to_string(data.size()) + ">>\nstream\n" + data + "\nendstream";
+}
+
+const char kOldBox[] = "q 0 0 1 rg 0 0 80 30 re f Q";
+const char kOldTextBox[] = "BT /F1 12 Tf 2 10 Td (Hi) Tj ET";
+
+// Boxes without /Resources, on a page that takes the font /F1 (9) from the
+// /Pages node above it. Signature fields with their widgets merged: "plain"
+// (4) and "shared" (5) show the same box (7), which names nothing, as an
+// older runtime drew it; "text" (6) shows one (8) that writes with /F1.
+RawPdf OldBoxes() {
+  const std::string widget = " /Type/Annot /Subtype/Widget /F 4 /P 3 0 R ";
+  return MakeRawPdf({
+      "<</Type/Catalog /Pages 2 0 R /AcroForm<</Fields[4 0 R 5 0 R 6 0 R]>>>>",
+      "<</Type/Pages /Kids[3 0 R] /Count 1 /Resources<</Font<</F1 9 0 R>>>>>>",
+      "<</Type/Page /Parent 2 0 R /MediaBox[0 0 200 200] /Annots[4 0 R 5 0 R 6 0 R]>>",
+      "<</FT/Sig /T(plain)" + widget + "/Rect[10 10 90 40] /AP<</N 7 0 R>>>>",
+      "<</FT/Sig /T(shared)" + widget + "/Rect[10 50 90 80] /AP<</N 7 0 R>>>>",
+      "<</FT/Sig /T(text)" + widget + "/Rect[10 90 90 120] /AP<</N 8 0 R>>>>",
+      FormStream(kOldBox),
+      FormStream(kOldTextBox),
+      "<</Type/Font /Subtype/Type1 /BaseFont/Courier>>",
+  });
+}
+
+// The stream |widget|'s /AP /N names in |doc|, or null.
+RetainPtr<const CPDF_Stream> NormalAppearanceOf(FPDF_DOCUMENT doc, uint32_t widget) {
+  RetainPtr<const CPDF_Dictionary> dict =
+      ToDictionary(CPDFDocumentFromFPDFDocument(doc)->GetOrParseIndirectObject(widget));
+  RetainPtr<const CPDF_Dictionary> ap = dict ? dict->GetDictFor("AP") : nullptr;
+  return ap ? ap->GetStreamFor("N") : nullptr;
+}
+
+std::string DataOf(const CPDF_Stream* stream) {
+  auto acc = pdfium::MakeRetain<CPDF_StreamAcc>(pdfium::WrapRetain(stream));
+  acc->LoadAllDataFiltered();
+  pdfium::span<const uint8_t> data = acc->GetSpan();
+  return std::string(data.begin(), data.end());
+}
+
+EPDF_SIG_PREPARE OldBoxPrepare() {
+  EPDF_SIG_PREPARE opts = DefaultPrepare();
+  opts.contents_size = 2048;
+  opts.signing_time = "D:20261207120000Z";
+  return opts;
+}
+
+}  // namespace
+
+// A box an older runtime drew holds no /Resources, and Acrobat fails to
+// check a signature whose field's appearance has none ("Expected a dict
+// object"). Signing gives the widget a new stream with the same drawing and
+// an empty /Resources, as the drawing names nothing, though its page has
+// resources. The box itself, which another widget shows too, is not written.
+TEST_F(EPDFSignatureEmbedderTest, SigningAnOldBoxGivesTheWidgetOneWithResources) {
+  const RawPdf raw = OldBoxes();
+  embedpdf_test::ScopedTestDocument doc = OpenRaw(raw);
+  ASSERT_TRUE(doc);
+  Sealed sealed;
+  ASSERT_TRUE(SignField(doc.get(), 4, OldBoxPrepare(), &sealed));
+  const std::string bytes = BytesOf(sealed);
+  ASSERT_EQ(raw.bytes, bytes.substr(0, raw.bytes.size()));
+  EXPECT_EQ(std::string::npos, bytes.find("\n7 0 obj", raw.bytes.size()));
+
+  embedpdf_test::ScopedTestDocument signed_doc = OpenBytes(bytes);
+  ASSERT_TRUE(signed_doc);
+  EXPECT_EQ(EPDF_SIG_COVERAGE_WHOLE_REVISION, CoverageOf(signed_doc.get(), 0));
+
+  RetainPtr<const CPDF_Stream> box = NormalAppearanceOf(signed_doc.get(), 4);
+  ASSERT_TRUE(box);
+  EXPECT_NE(7u, box->GetObjNum());
+  RetainPtr<const CPDF_Dictionary> resources = box->GetDict()->GetDictFor("Resources");
+  ASSERT_TRUE(resources);
+  EXPECT_TRUE(resources->IsEmpty());
+  EXPECT_EQ(kOldBox, DataOf(box.Get()));
+  EXPECT_EQ(CFX_FloatRect(0, 0, 80, 30), box->GetDict()->GetRectFor("BBox"));
+
+  RetainPtr<const CPDF_Stream> shared = NormalAppearanceOf(signed_doc.get(), 5);
+  ASSERT_TRUE(shared);
+  EXPECT_EQ(7u, shared->GetObjNum());
+  EXPECT_FALSE(shared->GetDict()->KeyExist("Resources"));
+}
+
+// A box that names a resource finds it in its page's, which an empty
+// /Resources of its own would hide: it keeps its stream.
+TEST_F(EPDFSignatureEmbedderTest, SigningABoxNamingPageResourcesLeavesIt) {
+  const RawPdf raw = OldBoxes();
+  embedpdf_test::ScopedTestDocument doc = OpenRaw(raw);
+  ASSERT_TRUE(doc);
+  Sealed sealed;
+  ASSERT_TRUE(SignField(doc.get(), 6, OldBoxPrepare(), &sealed));
+
+  const std::string bytes = BytesOf(sealed);
+  embedpdf_test::ScopedTestDocument signed_doc = OpenBytes(bytes);
+  ASSERT_TRUE(signed_doc);
+  RetainPtr<const CPDF_Stream> box = NormalAppearanceOf(signed_doc.get(), 6);
+  ASSERT_TRUE(box);
+  EXPECT_EQ(8u, box->GetObjNum());
+  EXPECT_FALSE(box->GetDict()->KeyExist("Resources"));
+}
+
+// A document timestamp, which may follow under any permission, changes
+// nothing beyond its value: its field's box stays as it was.
+TEST_F(EPDFSignatureEmbedderTest, ATimestampLeavesAnOldBoxAlone) {
+  const RawPdf raw = OldBoxes();
+  embedpdf_test::ScopedTestDocument doc = OpenRaw(raw);
+  ASSERT_TRUE(doc);
+  EPDF_SIG_PREPARE opts = OldBoxPrepare();
+  opts.subfilter = EPDF_SIG_SUBFILTER_ETSI_RFC3161;
+  Sealed sealed;
+  ASSERT_TRUE(SignField(doc.get(), 4, opts, &sealed));
+
+  const std::string bytes = BytesOf(sealed);
+  embedpdf_test::ScopedTestDocument signed_doc = OpenBytes(bytes);
+  ASSERT_TRUE(signed_doc);
+  RetainPtr<const CPDF_Stream> box = NormalAppearanceOf(signed_doc.get(), 4);
+  ASSERT_TRUE(box);
+  EXPECT_EQ(7u, box->GetObjNum());
+  EXPECT_FALSE(box->GetDict()->KeyExist("Resources"));
 }
